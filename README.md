@@ -1,23 +1,35 @@
-# PsyAgent
+# 📡 PsyAgent
 
-面向社会事件的舆情研判工作台。按事件管理微博评论和公开证据，查看讨论趋势、样本情感、主要话题及引用出处。
+**社会事件舆情研判工作台 · 微博数据接入 / 证据检索 / 多 Agent 报告**
 
-## 快速启动
+![Python](https://img.shields.io/badge/Python-后端-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
+![Vue](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)
+![MySQL](https://img.shields.io/badge/MySQL-存储-4479A1?logo=mysql&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 
-需要 Docker 和 Docker Compose。复制 `.env.compose.example` 为 `.env.compose`，填入本地数据库密码，然后运行：
+[核心功能](#features) · [快速启动](#quickstart) · [系统设计](docs/ARCHITECTURE.md) · [评测记录](docs/EVALUATION.md) · [样例数据](examples/README.md)
+
+<a id="features"></a>
+
+## 🧭 核心功能
+
+| 模块 | 能力 |
+|---|---|
+| 📥 数据接入 | 事件登记、证据导入、微博关键词采集、增量数据入库 |
+| 📊 评论分析 | 统计讨论量和时间趋势，生成主题聚类与词云，使用本地中文词典分析新增评论的情感倾向 |
+| 🔎 证据检索 | BM25 与 BGE 双路召回，RRF 融合，保留原文与来源 |
+| 🧩 研判流程 | ReAct 工具调用、LangGraph 流程编排，支持节点检查点及执行追溯 |
+| 📑 工作台 | 浏览事件、发起分析、查看报告和证据、导出 HTML、PDF 和词频 CSV |
+
+<a id="quickstart"></a>
+
+## 🚀 快速启动
+
+将 `.env.compose.example` 复制为 `.env.compose`，填写数据库密码，然后运行：
 
 ```sh
 docker compose --env-file .env.compose up --build
 ```
 
-打开 http://127.0.0.1:8770。新数据库需先登记事件，再导入证据或配置采集。模型生成、混合检索和历史分析需要相应模型、密钥或自备数据。
-
-## 分析方式
-
-- **情感分析**：增量评论默认使用本地中文词典规则。未找到明确线索、出现混合情感或有歧义时保留待判。占比以可判定评论为分母，待判单独计数。当前规则基线尚未做人工准确率评测；历史样本沿用其已有情感分数。
-- **证据检索**：BM25 与本地 BGE 向量召回经 RRF 合并。保留资料原文和出处供引用核对。
-- **任务运行**：FastAPI 提交后台任务，Vue 工作台查看进度和结果。支持检查点的工作流使用 SQLite 记录节点状态。
-
-## 数据与配置
-
-仓库提供源码、测试和配置样例。请自行准备具有使用权限的评论与证据。原始评论、真实配置、数据库快照、模型权重和运行记录保存在各自的本地环境。
+打开 [本地工作台](http://127.0.0.1:8770/)。先登记事件，再导入证据或配置采集。历史报告需准备相应的分析快照，BGE 检索需准备本地模型，选择真实模型生成时需配置模型接口。原始微博评论 Excel 不随仓库分发，样例见 [examples](examples/README.md)。
