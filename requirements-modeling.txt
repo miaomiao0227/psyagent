@@ -1,0 +1,3 @@
+# Optional local modeling dependencies; no LLM SDK or paid service.
+-r requirements.txt
+scikit-learn>=1.3,<2.0

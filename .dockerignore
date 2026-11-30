@@ -1,0 +1,14 @@
+.env*
+.venv*
+tools
+.git
+webapp/node_modules
+webapp/dist
+runs
+results
+review
+HR_DEMO
+*.xlsx
+*.xls
+__pycache__
+*.pyc

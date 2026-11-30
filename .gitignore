@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env*.example
+data/
+runs/
+results/
+review/
+*.jsonl
+*.xlsx
+*.csv
+*.sqlite*
+*.safetensors
+*.log
+.venv*/
+__pycache__/
+node_modules/
+dist/
