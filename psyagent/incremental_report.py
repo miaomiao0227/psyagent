@@ -9,7 +9,7 @@ from .sentiment import METHOD, classify
 
 CAPTURE_SOURCES = {"live_capture": "weibo", "douyin": "douyin", "kuaishou": "kuaishou"}
 
-def classify_source(source):
+def comment_source_filters(source):
     platform = CAPTURE_SOURCES[source]
     origin = "live_weibo_keyword_capture" if platform == "weibo" else "video_comment_import"
     filters = [Comment.details["origin"].as_string() == origin,
@@ -19,7 +19,7 @@ def classify_source(source):
     return filters
 
 def capture_comments(store,topic,*,source_batch=None,max_rows=5000,source='live_capture'):
-    filters=[Comment.event_id==digest(topic), *classify_source(source)]
+    filters=[Comment.event_id==digest(topic), *comment_source_filters(source)]
     if source_batch is not None:filters.append(Comment.details['source_batch'].as_string()==source_batch)
     with store.Session() as session:
         records=list(session.scalars(select(Comment).where(*filters).order_by(Comment.id).limit(max_rows+1)))
@@ -40,6 +40,7 @@ def prepare_capture(topic,store,out,source_batch=None,source='live_capture'):
     value['data_source']={'kind':'live_capture','platform':platform,'batches':sorted({r['source_batch'] for r in rows}),'rows':len(rows),'snapshot_sha256':hashlib.sha256(snapshot.encode()).hexdigest()}
     save_analysis_value(value,out)
     return value
+
 
 
 

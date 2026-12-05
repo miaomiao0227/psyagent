@@ -40,7 +40,7 @@ class MediaCrawlerProvider:
             raise ValueError("invalid video ID")
         with TemporaryDirectory(prefix="psyagent-video-") as directory:
             output = Path(directory) / "result.json"
-            worker = PROJECT_ROOT / "scripts/67_media_video_worker.py"
+            worker = PROJECT_ROOT / "scripts/run_mediacrawler_video_worker.py"
             env = {key: value for key, value in os.environ.items()
                    if not any(part in key.upper() for part in ("KEY", "TOKEN", "PASSWORD", "SECRET"))}
             env.update(PYTHONUTF8="1", TEMP=directory, TMP=directory)
@@ -67,4 +67,5 @@ def create_provider():
     root = Path(os.environ.get("PSYAGENT_MEDIACRAWLER_ROOT", PROJECT_ROOT / "tools/MediaCrawler-main"))
     interpreter = os.environ.get("PSYAGENT_MEDIACRAWLER_PYTHON", PROJECT_ROOT / ".venv-crawler/Scripts/python.exe")
     return MediaCrawlerProvider(root, interpreter)
+
 

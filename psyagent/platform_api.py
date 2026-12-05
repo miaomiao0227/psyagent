@@ -607,10 +607,10 @@ def create_app(store=None,state_root=None):
         from .opinion_case import analysis_dir
         from .storage import Comment
         from sqlalchemy import func
-        from .incremental_report import CAPTURE_SOURCES, classify_source
+        from .incremental_report import CAPTURE_SOURCES, comment_source_filters
         with db().Session() as session:
             by_source={source:dict(session.execute(
-                select(Comment.event_id,func.count()).where(*classify_source(source)).group_by(Comment.event_id)
+                select(Comment.event_id,func.count()).where(*comment_source_filters(source)).group_by(Comment.event_id)
             ).all()) for source in CAPTURE_SOURCES}
         rows=[]
         for event in db().events():
@@ -645,5 +645,6 @@ def create_app(store=None,state_root=None):
 
 
 app=create_app()
+
 
 

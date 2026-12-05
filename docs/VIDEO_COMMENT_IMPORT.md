@@ -3,7 +3,7 @@
 采集由有权限的操作者使用 MediaCrawler 的指定作品模式完成。建议先确定视频归属，再导出该作品的评论 JSONL。导入工具接受完整视频 URL 或平台加作品 ID。分享短链接可在官方页面打开后复制完整作品地址。导入时校验每条评论的父作品 ID，保留平台来源。
 
 ```sh
-python scripts/65_import_video_comments.py --input comments.jsonl --share "https://www.douyin.com/video/1234567890" --topic "已登记的事件" --spool pending.sqlite --drain
+python scripts/import_video_comments.py --input comments.jsonl --share "https://www.douyin.com/video/1234567890" --topic "已登记的事件" --spool pending.sqlite --drain
 ```
 
 快手输入形如 `https://www.kuaishou.com/short-video/作品ID`，或者传 `--platform kuaishou --video-id 作品ID`。示例 ID 为占位。评论导出字段为 `comment_id`、`content`、抖音的 `aweme_id` 或快手的 `video_id`，日期可选。
@@ -16,7 +16,7 @@ SQLite 队列默认容纳 100,000 条待写记录，写入器每批最多 500 �
 
 ## 按事件采集
 
-`scripts/66_collect_video_event.py` 接受事件、平台、时间窗口及可选查询扩展，调用受授权的搜索和评论数据源。候选视频先去重并核对日期与事件识别词，随后才拉取匹配视频的评论。整批进入同一个待写队列，再由导入脚本的 `--drain` 处理。不需要逐个提交作品链接。
+`scripts/collect_event_video_comments.py` 接受事件、平台、时间窗口及可选查询扩展，调用受授权的搜索和评论数据源。候选视频先去重并核对日期与事件识别词，随后才拉取匹配视频的评论。整批进入同一个待写队列，再由导入脚本的 `--drain` 处理。不需要逐个提交作品链接。
 
 提供本地可信的 `--provider 模块:工厂`，实现 `psyagent.event_video_collection.VideoProvider` 的 `search` 和 `comments`，并为供应商调用配置超时和限额。仓库没有预置抖音或快手企业授权凭据。项目本机使用的 MediaCrawler 版本只允许非商业学习用途。
 
@@ -49,4 +49,5 @@ $env:PSYAGENT_MEDIACRAWLER_PYTHON = 'D:\work try\psyagent\.venv-crawler\Scripts\
 服务端先设置独立的 `PSYAGENT_VIDEO_ADMIN_TOKEN`（至少 24 字符）。管理员打开「数据接入 → 按事件搜索短视频 → 管理员配置 TikHub」，输入管理员令牌和 TikHub Key 并保存。普通访客只看到配置状态。服务端拒绝未经授权的配置提交和计费采集请求。
 
 填写的密钥只存在当前后端进程内，重启后需重新配置。需要跨重启使用时，从部署平台的密钥管理注入 `TIKHUB_API_KEY`。公开部署应使用 HTTPS，并限制管理员访问；不要把管理员令牌和 API Key 写入配置样例或前端构建。公开静态演示无需也不能配置 API Key。
+
 
