@@ -46,6 +46,10 @@ class WeiboInput(BaseModel):
     keyword:str=Field(min_length=1,max_length=100)
     pages:int=Field(default=2,ge=1,le=50)
     comments_per_post:int=Field(default=20,ge=1,le=100)
+    start_date:str
+    end_date:str
+    event_anchor:str=Field(min_length=1,max_length=100)
+    exclude_term:str=Field(default='',max_length=100)
 
 
 class ImportInput(BaseModel):
@@ -166,6 +170,11 @@ def create_app(store=None,state_root=None):
 
     @app.post('/api/collect/weibo',status_code=202)
     def collect_weibo(body:WeiboInput):
+        from .event_scope import EventScope
+        try:
+            EventScope(body.start_date,body.end_date,[body.event_anchor],[body.exclude_term])
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
         if body.topic not in {e['topic'] for e in db().events()}:raise HTTPException(422,'unknown or quarantined event')
         process=app.state.weibo_process
         if process and process.poll() is None:raise HTTPException(409,'another keyword collection is active')
@@ -177,7 +186,9 @@ def create_app(store=None,state_root=None):
             if probe.connect_ex(('127.0.0.1',9237))==0:raise HTTPException(409,'collector login window already active; finish it first')
         identity=str(uuid.uuid4());directory=PROJECT_ROOT/'runs/weibo_capture'/identity;directory.mkdir(parents=True)
         args=[sys.executable,str(PROJECT_ROOT/'scripts/58_collect_weibo.py'),'--keyword',body.keyword,'--topic',body.topic,
-            '--pages',str(body.pages),'--comments-per-post',str(body.comments_per_post),'--out',str(directory)]
+            '--pages',str(body.pages),'--comments-per-post',str(body.comments_per_post),'--out',str(directory),'--start-date',body.start_date,'--end-date',body.end_date,
+            '--event-anchor',body.event_anchor]
+        if body.exclude_term.strip(): args.extend(['--exclude-term',body.exclude_term])
         # Keep helper hidden; the isolated QR-login browser itself remains visible.
         with (directory/'worker.log').open('w',encoding='utf-8') as log:
             app.state.weibo_process=subprocess.Popen(args,cwd=PROJECT_ROOT,stdout=log,stderr=log,stdin=subprocess.DEVNULL,
@@ -461,4 +472,5 @@ def create_app(store=None,state_root=None):
 
 
 app=create_app()
+
 

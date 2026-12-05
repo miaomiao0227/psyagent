@@ -9,6 +9,8 @@ from .sentiment import METHOD, classify
 
 def capture_comments(store,topic,*,source_batch=None,max_rows=5000):
     filters=[Comment.event_id==digest(topic),Comment.details['origin'].as_string()=='live_weibo_keyword_capture']
+    from sqlalchemy import func
+    filters.append(func.coalesce(Comment.details['event_scope_review']['status'].as_string(),'')!='excluded')
     if source_batch is not None:filters.append(Comment.details['source_batch'].as_string()==source_batch)
     with store.Session() as session:
         records=list(session.scalars(select(Comment).where(*filters).order_by(Comment.id).limit(max_rows+1)))
@@ -28,4 +30,6 @@ def prepare_capture(topic,store,out,source_batch=None):
     value['data_source']={'kind':'live_capture','batches':sorted({r['source_batch'] for r in rows}),'rows':len(rows),'snapshot_sha256':hashlib.sha256(snapshot.encode()).hexdigest()}
     save_analysis_value(value,out)
     return value
+
+
 

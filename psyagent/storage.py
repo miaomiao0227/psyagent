@@ -240,7 +240,7 @@ class Store:
             if topic: query=query.where(Event.topic==topic)
             return [{'doc_id':d.id,'topic':t,'title':d.title,'url':d.source,
                      'published_at':d.published_at,'captured_at':d.captured_at,'content':d.content,
-                     'content_sha256':d.content_sha256,**d.details} for d,t in s.execute(query.order_by(Document.id))]
+                     'content_sha256':d.content_sha256,**d.details} for d,t in s.execute(query.order_by(Document.id)) if d.details.get('event_scope_review',{}).get('status')!='excluded']
 
     def export_corpus(self,topic,path):
         rows=self.documents(topic)
@@ -267,3 +267,5 @@ class Store:
             ops=list(s.scalars(select(Operation).order_by(Operation.created_at.desc()).limit(30)))
             counts.update({'backend':self.engine.dialect.name,'operations':[{'id':o.id,'kind':o.kind,'state':o.state,'metrics':o.metrics,'created_at':o.created_at} for o in ops]})
             return counts
+
+
