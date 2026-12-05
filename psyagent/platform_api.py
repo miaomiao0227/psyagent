@@ -6,6 +6,7 @@ no silent fallback. Existing workbench and scripts remain available independentl
 from __future__ import annotations
 import asyncio
 import copy
+import hmac
 import json
 import threading
 import uuid
@@ -16,9 +17,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI,HTTPException,Request
-from fastapi.responses import FileResponse,StreamingResponse,HTMLResponse
+from fastapi.responses import JSONResponse, FileResponse,StreamingResponse,HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel,Field
+from typing import Literal
 from sqlalchemy import select
 from .config import PROJECT_ROOT
 from .storage import Store,Event,Job,Report,Review,now,digest,payload_hash
@@ -34,7 +36,7 @@ class AnalyzeInput(BaseModel):
     topic:str=Field(min_length=1,max_length=255)
     rerank:bool=False
     use_llm:bool=False
-    comment_source:str=Field(default='prepared',pattern='^(prepared|live_capture)$')
+    comment_source:str=Field(default='prepared',pattern='^(prepared|live_capture|douyin|kuaishou)$')
 
 
 class CrawlInput(BaseModel):
@@ -50,6 +52,22 @@ class WeiboInput(BaseModel):
     end_date:str
     event_anchor:str=Field(min_length=1,max_length=100)
     exclude_term:str=Field(default='',max_length=100)
+
+
+class VideoEventInput(BaseModel):
+    topic:str=Field(min_length=1,max_length=255)
+    platforms:list[Literal["douyin","kuaishou"]]=Field(min_length=1,max_length=2)
+    queries:list[str]=Field(default_factory=list,max_length=5)
+    start_date:str
+    end_date:str
+    anchors:list[str]=Field(min_length=1,max_length=10)
+    exclusions:list[str]=Field(default_factory=list,max_length=10)
+
+
+class VideoImportInput(BaseModel):
+    topic:str=Field(min_length=1,max_length=255)
+    share:str=Field(min_length=1,max_length=1000)
+    content:str=Field(min_length=1,max_length=2*1024*1024)
 
 
 class ImportInput(BaseModel):
@@ -78,6 +96,15 @@ def parse_import(filename,content):
 
 
 def create_app(store=None,state_root=None):
+    runtime_video_key=None
+    video_key_lock=threading.Lock()
+
+    def check_video_operator(request):
+        expected=os.environ.get("PSYAGENT_VIDEO_ADMIN_TOKEN","")
+        supplied=request.headers.get("X-PsyAgent-Admin","")
+        if len(expected)<24 or not hmac.compare_digest(expected.encode(),supplied.encode()):
+            raise HTTPException(403,"需要有效的采集管理员令牌")
+
     state_root=Path(state_root or PROJECT_ROOT/'runs/platform')
     @asynccontextmanager
     async def lifespan(app):
@@ -87,11 +114,15 @@ def create_app(store=None,state_root=None):
         app.state.cancels={}
         app.state.futures={}
         app.state.weibo_process=None
+        app.state.video_pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='video-collect')
+        app.state.video_tasks={}
+        app.state.video_lock=threading.Lock()
         state_root.mkdir(parents=True,exist_ok=True)
         with app.state.store.Session.begin() as s:
             for job in s.scalars(select(Job).where(Job.state.in_(['queued','running']))): job.state='interrupted'
         yield
         app.state.pool.shutdown(wait=True,cancel_futures=True)
+        app.state.video_pool.shutdown(wait=True,cancel_futures=True)
     app=FastAPI(title='PsyAgent 舆情研判平台',version='2.0',lifespan=lifespan)
     dist=PROJECT_ROOT/'webapp/dist'
     if (dist/'assets').is_dir(): app.mount('/assets',StaticFiles(directory=dist/'assets'),name='assets')
@@ -168,6 +199,143 @@ def create_app(store=None,state_root=None):
             db().record_failure('web_collect',exc)
             raise HTTPException(422,type(exc).__name__+': collection did not complete; no substitute evidence inserted') from exc
 
+    def video_spool():
+        configured=os.environ.get("PSYAGENT_VIDEO_SPOOL")
+        return Path(configured) if configured else state_root / "video-comments.sqlite"
+
+    def write_video_batch(items):
+        from .comment_spool import upsert_comments
+        with db().Session.begin() as session:
+            upsert_comments(session, items)
+
+    @app.put("/api/video-collection/tikhub-key",status_code=204)
+    async def configure_video_key(request:Request):
+        nonlocal runtime_video_key
+        check_video_operator(request)
+        raw=bytearray()
+        async for chunk in request.stream():
+            if len(raw)+len(chunk)>2048:
+                raise HTTPException(413,"配置内容过长")
+            raw.extend(chunk)
+        try:
+            body=json.loads(raw)
+            key=body.get("key") if isinstance(body,dict) else None
+            if not isinstance(key,str) or not 8<=len(key)<=512 or not key.isascii() or any(c.isspace() or not c.isprintable() for c in key):
+                raise ValueError
+        except (ValueError,UnicodeError):
+            raise HTTPException(422,"密钥格式无效") from None
+        with video_key_lock:
+            runtime_video_key=key
+        from starlette.responses import Response
+        return Response(status_code=204,headers={"Cache-Control":"no-store"})
+
+    def tikhub_key():
+        with video_key_lock:
+            return runtime_video_key or os.environ.get("TIKHUB_API_KEY")
+
+    @app.get("/api/video-collection/status")
+    def video_collection_status():
+        from .comment_spool import pending_count
+        return {"provider_configured": bool(tikhub_key() or os.environ.get("PSYAGENT_VIDEO_PROVIDER")),
+                "tikhub_configured": bool(tikhub_key()),
+                "key_form_enabled": len(os.environ.get("PSYAGENT_VIDEO_ADMIN_TOKEN",""))>=24,
+                "pending": pending_count(video_spool())}
+
+    @app.post("/api/video-collection/replay")
+    def replay_video_queue():
+        from .comment_spool import drain, pending_count
+        path=video_spool()
+        if not pending_count(path):
+            return {"state":"completed","acknowledged":0}
+        try:
+            return {"state":"completed","acknowledged":drain(path,write_video_batch)}
+        except Exception:
+            return JSONResponse(status_code=503,content={"detail":"数据库写入暂未恢复，待写记录已保留"})
+
+    @app.post("/api/video-collection",status_code=202)
+    def start_video_collection(body:VideoEventInput,request:Request):
+        from importlib import import_module
+        from .comment_spool import drain
+        from .event_scope import EventScope
+        from .event_video_collection import collect_event
+        provider_module,_,factory=os.environ.get("PSYAGENT_VIDEO_PROVIDER","").partition(":")
+        key=tikhub_key()
+        use_tikhub=bool(key) and (not provider_module or provider_module=="psyagent.tikhub_video")
+        if use_tikhub:
+            check_video_operator(request)
+        elif not provider_module or not factory or provider_module=="psyagent.tikhub_video":
+            raise HTTPException(503,"请由管理员配置 TikHub 密钥或启用其他视频数据源")
+        if not any(e["topic"]==body.topic for e in db().events()):
+            raise HTTPException(422,"请先登记事件")
+        try:
+            scope=EventScope(body.start_date,body.end_date,body.anchors,body.exclusions)
+            queries=body.queries or [body.topic]
+            if any(not q.strip() or len(q)>100 for q in queries):
+                raise ValueError("每条搜索词须为 1–100 字")
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        batch=str(uuid.uuid4())
+        tasks=app.state.video_tasks
+        def run_video():
+            tasks[batch]={"state":"running"}
+            try:
+                if use_tikhub:
+                    from .tikhub_video import TikHubProvider
+                    provider=TikHubProvider(key)
+                else:
+                    provider=getattr(import_module(provider_module),factory)()
+                result=collect_event(provider,topic=body.topic,queries=queries,platforms=body.platforms,
+                                     scope=scope,batch_id=batch,spool=video_spool())
+            except Exception as exc:
+                tasks[batch]={"state":"failed","error_type":type(exc).__name__}
+                return
+            try:
+                if result["queued_comments"]:
+                    drain(video_spool(),write_video_batch)
+            except Exception:
+                tasks[batch]={**result,"state":"pending_write"}
+                return
+            tasks[batch]={**result,"state":"completed"}
+        with app.state.video_lock:
+            if any(t["state"] in ("queued","running") for t in tasks.values()):
+                raise HTTPException(409,"已有视频采集任务正在执行")
+            while len(tasks)>=100:
+                tasks.pop(next(iter(tasks)))
+            tasks[batch]={"state":"queued"}
+            app.state.video_pool.submit(run_video)
+        return {"id":batch,"state":"queued"}
+
+    @app.get("/api/video-collection/{batch_id}")
+    def video_collection_job(batch_id:uuid.UUID):
+        item=app.state.video_tasks.get(str(batch_id))
+        if item is None:
+            raise HTTPException(404,"此运行进程中未找到任务")
+        return item
+
+    @app.post('/api/import/video-comments')
+    def import_video_comments(body:VideoImportInput):
+        from .comment_spool import drain, enqueue
+        from .video_comments import normalize, video_reference
+        if not any(e["topic"] == body.topic for e in db().events()):
+            raise HTTPException(422, "请先登记事件")
+        try:
+            platform, video_id = video_reference(body.share)
+            items = [json.loads(line) for line in body.content.splitlines() if line.strip()]
+            if not 1 <= len(items) <= 5000 or not all(isinstance(row, dict) for row in items):
+                raise ValueError("请提供 1–5000 行 JSON 对象")
+            batch = str(uuid.uuid4())
+            rows = normalize(items, platform, video_id, body.topic, batch)
+            spool = video_spool()
+            enqueue(spool, rows)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+        try:
+            drain(spool, write_video_batch)
+        except Exception:
+            return JSONResponse(status_code=202, content={"queued": len(rows), "state": "pending", "batch": batch})
+        return {"processed": len(rows), "skipped": len(items)-len(rows), "state": "completed", "batch": batch}
+
     @app.post('/api/collect/weibo',status_code=202)
     def collect_weibo(body:WeiboInput):
         from .event_scope import EventScope
@@ -215,7 +383,7 @@ def create_app(store=None,state_root=None):
         directory=state_root/'jobs'/job_id
         try:
             from .opinion_case import analysis_dir,run_opinion_case
-            if comment_source=='live_capture' or (analysis_dir(topic)/'analysis.json').exists():
+            if comment_source!='prepared' or (analysis_dir(topic)/'analysis.json').exists():
                 if resume: raise ValueError('comment research requires a new version; old tool graph resume remains available separately')
                 from .opinion_workflow import Session
                 session=Session(directory/'graph/api',max_calls=4,max_total_tokens=50000) if use_llm else None
@@ -247,9 +415,9 @@ def create_app(store=None,state_root=None):
         if body.topic.strip().isdecimal(): raise HTTPException(422,'numeric-only topic is quarantined pending source verification')
         from .opinion_case import analysis_dir
         prepared=(analysis_dir(body.topic)/'analysis.json').exists()
-        if body.comment_source=='live_capture':
+        if body.comment_source!='prepared':
             from .incremental_report import capture_comments
-            try:capture_comments(db(),body.topic)
+            try:capture_comments(db(),body.topic,source=body.comment_source)
             except ValueError as exc:raise HTTPException(422,str(exc))
             prepared=True
         if body.use_llm and not prepared: raise HTTPException(422,'real report mode requires prepared comment evidence')
@@ -258,7 +426,7 @@ def create_app(store=None,state_root=None):
             if event is None: raise HTTPException(422,'unknown dataset topic')
             if not db().documents(body.topic): raise HTTPException(422,'import evidence for the selected topic first')
             job_id=str(uuid.uuid4())
-            mode='real_llm_opinion_report' if body.use_llm else 'incremental_descriptive_analytics' if body.comment_source=='live_capture' else 'local_descriptive_analytics' if prepared else 'offline_evidence_pipeline'
+            mode='real_llm_opinion_report' if body.use_llm else 'incremental_descriptive_analytics' if body.comment_source!='prepared' else 'local_descriptive_analytics' if prepared else 'offline_evidence_pipeline'
             s.add(Job(id=job_id,event_id=event.id,state='queued',mode=mode,created_at=now()))
         app.state.cancels[job_id]=threading.Event()
         app.state.futures[job_id]=app.state.pool.submit(execute,job_id,body.topic,body.rerank,False,body.use_llm,body.comment_source)
@@ -439,15 +607,20 @@ def create_app(store=None,state_root=None):
         from .opinion_case import analysis_dir
         from .storage import Comment
         from sqlalchemy import func
+        from .incremental_report import CAPTURE_SOURCES, classify_source
         with db().Session() as session:
-            counts=dict(session.execute(select(Comment.event_id,func.count()).where(Comment.details['origin'].as_string()=='live_weibo_keyword_capture').group_by(Comment.event_id)).all())
+            by_source={source:dict(session.execute(
+                select(Comment.event_id,func.count()).where(*classify_source(source)).group_by(Comment.event_id)
+            ).all()) for source in CAPTURE_SOURCES}
         rows=[]
         for event in db().events():
             path=analysis_dir(event['topic'])/'analysis.json'
-            if path.exists() or event['id'] in counts:
-                n=json.loads(path.read_text(encoding='utf-8'))['n_comments'] if path.exists() else counts[event['id']]
+            counts={source:data.get(event['id'],0) for source,data in by_source.items()}
+            if path.exists() or any(counts.values()):
+                n=json.loads(path.read_text(encoding='utf-8'))['n_comments'] if path.exists() else sum(counts.values())
                 rows.append({'topic':event['topic'],'n_comments':n,'has_prepared':path.exists(),
-                    'has_evidence':bool(db().documents(event['topic'])),'has_capture':bool(counts.get(event['id']))})
+                    'has_evidence':bool(db().documents(event['topic'])),'has_capture':bool(counts['live_capture']),
+                    'capture_sources':counts})
         return {'events':rows,'modes':['local_descriptive_analytics','real_llm_opinion_report']}
 
     @app.get('/api/jobs/{job_id}/preview-pdf')

@@ -88,3 +88,9 @@ flowchart LR
 | RAG 检索 | [混合索引](psyagent/hybrid_rag.py) · [检索评测](evals/run_retrieval_eval.py) |
 | 报告与执行恢复 | [报告入口](psyagent/opinion_case.py) · [Harness](psyagent/execution_harness.py) |
 | 工作台 | [FastAPI](psyagent/platform_api.py) · [Vue](webapp/src/App.vue) |
+
+## 🎬 抖音与快手实时评论
+
+工作台的「按事件搜索短视频」支持接入 TikHub 实时数据。服务端配置后可以按事件搜索作品、按日期和主题筛选、获取匹配作品评论并分平台分析。浏览者无需登录个人短视频账号。
+
+TikHub Key 由管理员通过密码输入框配置，工作台只返回配置状态。服务端也支持环境变量注入。连接付费接口需要有效凭据，公开静态演示使用独立的虚构案例。见 [配置与数据库恢复说明](docs/VIDEO_COMMENT_IMPORT.md)。

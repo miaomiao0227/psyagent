@@ -29,10 +29,10 @@ def run_opinion_case(topic,out,store,session=None,strategy='collaborative',cance
         recorded.append(event)
         with trace_path.open('a',encoding='utf-8') as f:f.write(json.dumps(event,ensure_ascii=False)+'\n')
     root=analysis_dir(topic)
-    if comment_source=='live_capture':
+    if comment_source in ('live_capture','douyin','kuaishou'):
         from .incremental_report import prepare_capture
         root=out/'capture_analysis'
-        analysis=prepare_capture(topic,store,root)
+        analysis=prepare_capture(topic,store,root,source=comment_source)
     elif comment_source=='prepared':
         analysis=json.loads((root/'analysis.json').read_text(encoding='utf-8'))
     else:raise ValueError('unknown comment source')
@@ -64,7 +64,7 @@ def run_opinion_case(topic,out,store,session=None,strategy='collaborative',cance
         view=MeasurementView()
         for tool in ['get_event_profile','analyze_temporal','analyze_geography']:
             outputs[tool]=registry.call(tool,view,{'topic':topic}).to_dict()
-    if comment_source=='live_capture':
+    if comment_source in ('live_capture','douyin','kuaishou'):
         days=[d['date'] for d in analysis['daily']]
         outputs['get_event_profile']={'ok':True,'data':{'topic':topic,'n_comments':analysis['n_comments'],'t_start':min(days) if days else None,'t_end':max(days) if days else None,'scope':'selected live capture batch'}}
         outputs['analyze_temporal']={'ok':True,'data':{'series_sampled':analysis['daily'],'scope':'selected live capture batch'}}
@@ -86,3 +86,4 @@ def run_opinion_case(topic,out,store,session=None,strategy='collaborative',cance
     value['trace']=list(recorded)
     dump(out/'result.json',value)
     return value
+
